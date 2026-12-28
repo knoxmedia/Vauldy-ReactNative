@@ -8,7 +8,7 @@ export function trackRowToMusicTrack(row: MusicTrackRow): MusicTrack {
   return {
     mediaId: Number(row.media_id),
     title: row.title,
-    artist: row.artist || row.album_artist || "Various Artists",
+    artist: row.artist || row.album_artist || "",
     albumTitle: row.album_title || "",
     albumId,
     duration: row.duration,
@@ -27,7 +27,7 @@ export function mediaItemToMusicTrack(item: MediaItem): MusicTrack {
   return {
     mediaId: item.id,
     title: item.title,
-    artist: (item.music_artist || "").trim() || "Various Artists",
+    artist: (item.music_artist || "").trim() || "",
     albumTitle: (item.music_album_title || "").trim(),
     albumId,
     duration: item.duration,

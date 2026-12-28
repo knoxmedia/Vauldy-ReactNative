@@ -1,8 +1,9 @@
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { colors } from "@/constants/theme";
-import { t } from "@/i18n";
+import { useT } from "@/i18n";
 
 export default function LoadingState({ label }: { label?: string }) {
+  const t = useT();
   return (
     <View style={styles.wrap}>
       <ActivityIndicator color={colors.brand} size="large" />

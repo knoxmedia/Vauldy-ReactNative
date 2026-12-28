@@ -1,10 +1,7 @@
 export const OFFICE_DOCUMENT_FORMATS = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx"]);
 export const TEXT_DOCUMENT_FORMATS = new Set(["txt", "md", "mdx", "csv", "html", "htm"]);
 
-export function normalizeDocumentFormat(
-  format?: string,
-  filePath?: string,
-): string {
+export function normalizeDocumentFormat(format?: string, filePath?: string): string {
   const fmt = (format || "").toLowerCase().replace(/^\./, "");
   if (fmt) return fmt;
   const match = (filePath || "").match(/\.([a-z0-9]+)$/i);
@@ -24,7 +21,6 @@ function escapeForHtmlJs(value: string): string {
     .replace(/</g, "\\x3c");
 }
 
-
 function pdfViewerShell(pdfJsInline: string, bodyScript: string): string {
   const safeJs = pdfJsInline.replace(/<\/script/gi, "<\\/script");
   return `<!DOCTYPE html>
@@ -39,7 +35,7 @@ function pdfViewerShell(pdfJsInline: string, bodyScript: string): string {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #1a1a1a;
+      background: #101925;
       touch-action: manipulation;
     }
     #wrap {
@@ -66,7 +62,7 @@ function pdfViewerShell(pdfJsInline: string, bodyScript: string): string {
   <script>${safeJs}</script>
 </head>
 <body>
-  <div id="wrap"><div id="status">Loading document…</div></div>
+  <div id="wrap"><div id="status"></div></div>
   <script>${bodyScript}</script>
 </body>
 </html>`;
@@ -109,8 +105,8 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
         var spacer = document.getElementById('spacer');
         var stage = document.getElementById('stage');
         if (!spacer || !stage || !canvas) return;
-        var width = canvas.width;
-        var height = canvas.height;
+        var width = parseFloat(canvas.style.width);
+        var height = parseFloat(canvas.style.height);
         spacer.style.width = Math.ceil(width * viewScale) + 'px';
         spacer.style.height = Math.ceil(height * viewScale) + 'px';
         stage.style.width = width + 'px';
@@ -131,9 +127,11 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
           var wrapWidth = (wrap && wrap.clientWidth) || window.innerWidth || 360;
           var baseViewport = page.getViewport({ scale: 1 });
           var fitScale = baseViewport.width > 0 ? wrapWidth / baseViewport.width : 1.35;
-          var renderScale = Math.max(1, fitScale * 1.05);
+          var renderScale = fitScale * Math.min(3, window.devicePixelRatio || 2);
           var viewport = page.getViewport({ scale: renderScale });
           var canvas = document.createElement('canvas');
+          canvas.style.width=wrapWidth+'px';
+          canvas.style.height=(wrapWidth*viewport.height/viewport.width)+'px';
           canvas.width = viewport.width;
           canvas.height = viewport.height;
           var spacer = document.createElement('div');
@@ -148,6 +146,7 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
           return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
         }).then(function () {
           currentPage = num;
+          if(pendingPage===currentPage)pendingPage=0;
           rendering = false;
           post({ type: 'page', page: currentPage, pages: pdfDoc.numPages });
           if (pendingPage && pendingPage !== currentPage) {
@@ -157,8 +156,7 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
           }
         }).catch(function (err) {
           rendering = false;
-          document.getElementById('wrap').innerHTML = '<div id="status">Render failed: ' + (err && err.message ? err.message : err) + '</div>';
-          post({ type: 'error', message: String(err && err.message ? err.message : err) });
+          post({ type: 'error' });
         });
       }
 
@@ -199,8 +197,8 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
         }, { passive: false });
         document.addEventListener('touchend', function (e) {
           if (e.touches && e.touches.length >= 2) return;
-          isPinching = false;
-          pinchStartDist = 0;
+          if(isPinching){isPinching=false;pinchStartDist=0;touchStartX=NaN;return;}
+          if(!isFinite(touchStartX))return;
           if (!pdfDoc) return;
           var t = e.changedTouches && e.changedTouches[0];
           if (!t) return;
@@ -228,13 +226,33 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
       }
 
       var bootAttempts = 0;
+      function opened(doc) {
+        pdfDoc = doc;
+        renderPage(Math.max(1, Math.min(doc.numPages, currentPage)));
+        doc.getOutline().then(function(outline) {
+          if(!outline || !outline.length) return;
+          window.jumpChapter = function(i){
+            var dest=outline[i] && outline[i].dest;
+            Promise.resolve(typeof dest==='string'?doc.getDestination(dest):dest).then(function(ref){
+              if(!ref)return;
+              return typeof ref[0]==='number'?ref[0]:doc.getPageIndex(ref[0]);
+            }).then(function(index){if(typeof index==='number')window.goToPage(index+1);}).catch(function(){});
+          };
+          post({type:'toc', titles:outline.map(function(chapter){return chapter.title;})});
+        }).catch(function(){});
+      }
+      window.zoomPage=function(){
+        viewScale=viewScale>1?1:2;
+        var canvas=document.querySelector('#stage canvas');
+        if(canvas)updateStageLayout(canvas);
+      };
+      window.addEventListener('resize',function(){ if(pdfDoc)renderPage(currentPage); });
       function boot() {
         var pdfjsLib = resolvePdfJs();
         if (!pdfjsLib) {
           bootAttempts += 1;
           if (bootAttempts > 200) {
-            document.getElementById('wrap').innerHTML = '<div id="status">pdf.js failed to load</div>';
-            post({ type: 'error', message: 'pdfjsLib is not defined' });
+          post({ type: 'error' });
             return;
           }
           setTimeout(boot, 50);
@@ -244,8 +262,7 @@ function pdfViewerRuntime(loadSourceJs: string, initialPage: number, workerSrc: 
           pdfjsLib.GlobalWorkerOptions.workerSrc = '${worker}';
           ${loadSourceJs}
         } catch (err) {
-          document.getElementById('wrap').innerHTML = '<div id="status">Viewer failed: ' + err + '</div>';
-          post({ type: 'error', message: String(err) });
+          post({ type: 'error' });
         }
       }
       boot();
@@ -260,14 +277,8 @@ export function buildPdfViewerHtmlFromUrl(
   initialPage = 1,
 ): string {
   const url = escapeForHtmlJs(pdfUrl);
-  const loadSource = `pdfjsLib.getDocument({ url: '${url}', disableWorker: true }).promise.then(function (doc) {
-          pdfDoc = doc;
-          var start = Math.max(1, Math.min(doc.numPages, currentPage));
-          renderPage(start);
-          post({ type: 'ready', page: start, pages: doc.numPages });
-        }).catch(function (err) {
-          document.getElementById('wrap').innerHTML = '<div id="status">Open failed: ' + (err && err.message ? err.message : err) + '</div>';
-          post({ type: 'error', message: String(err && err.message ? err.message : err) });
+  const loadSource = `pdfjsLib.getDocument({ url: '${url}', disableWorker: true, isEvalSupported: false }).promise.then(opened).catch(function (err) {
+          post({ type: 'error', status: err && err.status });
         });`;
   return pdfViewerShell(pdfJsInline, pdfViewerRuntime(loadSource, initialPage, pdfWorkerSrc));
 }
@@ -287,47 +298,41 @@ export function buildPdfViewerHtml(
           for (var i = 0; i < len; i++) bytes[i] = raw.charCodeAt(i);
           return bytes;
         }
-        pdfjsLib.getDocument({ data: base64ToUint8Array('${data}'), disableWorker: true }).promise.then(function (doc) {
-          pdfDoc = doc;
-          var start = Math.max(1, Math.min(doc.numPages, currentPage));
-          renderPage(start);
-          post({ type: 'ready', page: start, pages: doc.numPages });
-        }).catch(function (err) {
-          document.getElementById('wrap').innerHTML = '<div id="status">Open failed: ' + (err && err.message ? err.message : err) + '</div>';
-          post({ type: 'error', message: String(err && err.message ? err.message : err) });
+        pdfjsLib.getDocument({ data: base64ToUint8Array('${data}'), disableWorker: true, isEvalSupported: false }).promise.then(opened).catch(function (err) {
+          post({ type: 'error', status: err && err.status });
         });`;
   return pdfViewerShell(pdfJsInline, pdfViewerRuntime(loadSource, initialPage, pdfWorkerSrc));
 }
 
-export function buildTextViewerHtml(text: string, format: string): string {
-  const escaped = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  const isHtml = format === "html" || format === "htm";
-  const body = isHtml
-    ? text
-    : `<pre style="white-space:pre-wrap;word-break:break-word;">${escaped}</pre>`;
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
-  <style>
-    html, body {
-      margin: 0;
-      padding: 24px;
-      background: #1a1a1a;
-      color: #e8e8e8;
-      font: 18px/1.6 sans-serif;
-      overflow: auto;
-      -webkit-overflow-scrolling: touch;
-    }
-    pre { margin: 0; font: inherit; }
-  </style>
-</head>
-<body>${body}</body>
-</html>`;
+export function buildTextViewerHtml(text: string, format: string, initial = 0): string {
+  const html = format === "html" || format === "htm";
+  const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // Content is isolated from the native bridge. Keep HTML layout without running document scripts.
+  const page = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+  <style>body{margin:0;padding:18px;background:#101925;color:#edf4fb;font:17px/1.85 sans-serif;overflow-wrap:anywhere}
+  pre{white-space:pre-wrap;font:inherit}img{max-width:100%}</style>${html ? text : "<pre>" + escaped + "</pre>"}`;
+  const value = JSON.stringify(page).replace(/</g, "\\u003c");
+  return `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>body{margin:0;background:#101925}iframe{border:0;width:100%;height:100%;position:absolute}</style></head>
+  <body><iframe id="text" sandbox="allow-same-origin"></iframe>
+  <script>
+    var frame=document.getElementById('text');
+    frame.onload=function(){
+      var win=frame.contentWindow, doc=frame.contentDocument;
+      var scroll=doc.scrollingElement || doc.body;
+      function range(){return Math.max(0,scroll.scrollHeight-win.innerHeight)}
+      function report(){
+        var percent=range()?Math.min(1,Math.max(0,scroll.scrollTop/range())):1;
+        window.ReactNativeWebView.postMessage(JSON.stringify({type:'text',percent:percent}));
+      }
+      doc.addEventListener('click',function(e){if(e.target.closest('a'))e.preventDefault()});
+      win.scrollTo(0,range()*${Number.isFinite(initial) ? Math.max(0, Math.min(1, initial)) : 0});
+      report();
+      var timer;
+      win.addEventListener('scroll',function(){clearTimeout(timer);timer=setTimeout(report,120)});
+    };
+    frame.srcdoc=${value};
+  </script></body></html>`;
 }
 
 export function arrayBufferToBase64(buffer: ArrayBuffer): string {

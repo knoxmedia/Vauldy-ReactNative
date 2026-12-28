@@ -1,41 +1,30 @@
 import { useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useResource } from "@/hooks/useResource";
 import { FlatList, StyleSheet, Text } from "react-native";
-import { useFocusEffect } from "@react-navigation/native";
+
 import { fetchLibraries } from "@/api/client";
-import type { Library } from "@/api/types";
 import EmptyState from "@/components/EmptyState";
 import LibraryCard from "@/components/LibraryCard";
 import LoadingState from "@/components/LoadingState";
 import Screen from "@/components/Screen";
 import { colors, spacing } from "@/constants/theme";
-import { t } from "@/i18n";
+import { useT } from "@/i18n";
 
 export default function BrowseScreen() {
   const router = useRouter();
-  const [libraries, setLibraries] = useState<Library[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useFocusEffect(
-    useCallback(() => {
-      setLoading(true);
-      fetchLibraries()
-        .then((items) => setLibraries(items.filter((l) => l.enabled !== 0)))
-        .catch(() => setLibraries([]))
-        .finally(() => setLoading(false));
-    }, []),
-  );
-
+  const t = useT();
+  const { data, error, loading, reload } = useResource(fetchLibraries);
+  const libraries = data?.filter((l) => l.enabled !== 0) ?? [];
   if (loading) return <LoadingState />;
-
   return (
-    <Screen>
+    <Screen area="tabs">
       <Text style={styles.title}>{t("browse.title")}</Text>
       <FlatList
         data={libraries}
         keyExtractor={(item) => String(item.id)}
         contentContainerStyle={styles.list}
-        ListEmptyComponent={<EmptyState />}
+        ListHeaderComponent={error ? <EmptyState message={t(error)} retry={reload} /> : null}
+        ListEmptyComponent={error ? null : <EmptyState message={t("library.empty")} />}
         renderItem={({ item }) => (
           <LibraryCard library={item} onPress={() => router.push(`/library/${item.id}`)} />
         )}
@@ -45,6 +34,12 @@ export default function BrowseScreen() {
 }
 
 const styles = StyleSheet.create({
-  title: { color: colors.text, fontSize: 22, fontWeight: "700", marginBottom: spacing.md, marginTop: spacing.sm },
-  list: { paddingBottom: 140 },
+  title: {
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: "700",
+    marginBottom: spacing.md,
+    marginTop: spacing.sm,
+  },
+  list: { paddingBottom: 20 },
 });

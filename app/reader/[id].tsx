@@ -1,20 +1,27 @@
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { Stack, useLocalSearchParams } from "expo-router";
+import { useEffect, useRef, useState } from "react";
+import { FlatList, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import {
+  checkPlaybackAccess,
   fetchAuthenticatedText,
   fetchDocumentDetail,
   fetchDocumentPreviewInfo,
   fetchMediaDetail,
   fetchReadProgress,
-  saveReadProgress,
+  forbidden,
 } from "@/api/client";
+import EmptyState from "@/components/EmptyState";
 import LoadingState from "@/components/LoadingState";
+import DocumentDownload from "@/components/DocumentDownload";
 import Screen from "@/components/Screen";
+import { colors, typography } from "@/constants/theme";
 import { useMusicPreviewBar } from "@/hooks/useMusicPreviewBar";
-import { colors, spacing } from "@/constants/theme";
-import { t } from "@/i18n";
+import { useReadProgress } from "@/hooks/useReadProgress";
+import { useLocale, useT, type MessageKey } from "@/i18n";
+import { getBundledPdfJsInline, getBundledPdfJsWorkerSrc } from "@/lib/bundledPdfJs";
 import {
   buildPdfViewerHtmlFromUrl,
   buildTextViewerHtml,
@@ -23,195 +30,312 @@ import {
   parseResumePage,
   TEXT_DOCUMENT_FORMATS,
 } from "@/lib/documentPdfViewer";
-import { getBundledPdfJsInline, getBundledPdfJsWorkerSrc } from "@/lib/bundledPdfJs";
+import { buildEpubViewerHtml } from "@/lib/epubViewer";
 import { documentPreviewSrc, mediaPlaySrc } from "@/lib/mediaUrl";
+import { viewerProgress } from "@/lib/readProgress";
 
-type ViewerMode = "pdf" | "text";
-
+type Mode = "pdf" | "epub" | "text";
+type Viewer = { mode: Mode; source: { html: string }; converting: boolean };
 export default function ReaderScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const mediaId = Number(id);
-  const router = useRouter();
+  const t = useT(),
+    locale = useLocale();
   useMusicPreviewBar();
-
-  const [title, setTitle] = useState("");
-  const [html, setHtml] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [notReady, setNotReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<ViewerMode>("pdf");
-  const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(0);
-
-  const webRef = useRef<WebView>(null);
-  const pageRef = useRef(page);
-  pageRef.current = page;
-  const pagesRef = useRef(pages);
-  pagesRef.current = pages;
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
+  const web = useRef<WebView>(null);
+  const [document, setDocument] = useState({ title: "", format: "" });
+  const [viewer, setViewer] = useState<Viewer>();
+  const [attempt, retry] = useState(0);
+  const [issue, setIssue] = useState<MessageKey>();
+  const [checking, setChecking] = useState(false);
+  const [missingProgress, setMissingProgress] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [chapters, setChapters] = useState<string[]>([]);
+  const [toc, showToc] = useState(false);
+  const [nav, setNav] = useState({ page: 0, pages: 0, percent: 0, first: true, last: false });
+  const { last, update, failed, retry: retrySync } = useReadProgress(mediaId);
 
   useEffect(() => {
-    let cancelled = false;
-
-    (async () => {
-      setLoading(true);
-      setNotReady(false);
-      setError(null);
-      setHtml(null);
-      setPage(1);
-      setPages(0);
-
-      try {
-        const [detail, media, progress] = await Promise.all([
-          fetchDocumentDetail(mediaId),
-          fetchMediaDetail(mediaId),
-          fetchReadProgress(mediaId).catch(() => null),
-        ]);
-        if (cancelled) return;
-
-        setTitle(detail.title || media.title);
-        const format = normalizeDocumentFormat(detail.format || media.format, media.file_path);
-        const resumePage = parseResumePage(progress?.position);
-
-        if (format === "pdf" || isOfficeDocumentFormat(format)) {
-          if (isOfficeDocumentFormat(format)) {
-            const info = await fetchDocumentPreviewInfo(mediaId);
-            if (!info.preview_ready) {
-              setNotReady(true);
-              return;
-            }
+    let live = true;
+    setViewer(undefined);
+    setReady(false);
+    setIssue(undefined);
+    setMissingProgress(false);
+    setChapters([]);
+    showToc(false);
+    const load = async () => {
+      if (!(await checkPlaybackAccess())) {
+        if (live) setIssue("error.forbidden");
+        return;
+      }
+      if (!live) return;
+      const [detail, media, saved] = await Promise.all([
+        fetchDocumentDetail(mediaId),
+        fetchMediaDetail(mediaId),
+        fetchReadProgress(mediaId).catch(() => undefined),
+      ]);
+      if (!live) return;
+      const progress = last.current ?? saved;
+      setMissingProgress(!last.current && saved === undefined);
+      const format = normalizeDocumentFormat(detail.format || media.format, media.file_path);
+      setDocument({ title: detail.title || media.title || media.file_path, format });
+      const office = isOfficeDocumentFormat(format);
+      let html: string,
+        mode: Mode,
+        converting = false;
+      if (format === "pdf" || office) {
+        if (office) {
+          const info = await fetchDocumentPreviewInfo(mediaId);
+          if (!live) return;
+          if (info.conversion_enabled === false) {
+            setIssue("reader.disabled");
+            return;
           }
-
-          const pdfUrl = isOfficeDocumentFormat(format)
-            ? documentPreviewSrc(mediaId)
-            : mediaPlaySrc(mediaId);
-          const pdfJsInline = getBundledPdfJsInline();
-          const pdfWorkerSrc = getBundledPdfJsWorkerSrc();
-          if (cancelled) return;
-          setMode("pdf");
-          setPage(resumePage);
-          pageRef.current = resumePage;
-          setHtml(buildPdfViewerHtmlFromUrl(pdfUrl, pdfJsInline, pdfWorkerSrc, resumePage));
-          return;
+          if (info.error) {
+            setIssue("reader.failed");
+            return;
+          }
+          // The server starts conversion on GET preview.pdf. Checking /info alone never starts a job.
+          converting = !info.preview_ready;
         }
-
-        if (TEXT_DOCUMENT_FORMATS.has(format)) {
-          const text = await fetchAuthenticatedText(`/api/v1/media/${mediaId}/play`);
-          if (cancelled) return;
-          setMode("text");
-          setHtml(buildTextViewerHtml(text, format));
-          return;
-        }
-
-        setNotReady(true);
-      } catch (e) {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : t("reader.not_ready"));
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+        mode = "pdf";
+        html = buildPdfViewerHtmlFromUrl(
+          office ? documentPreviewSrc(mediaId) : mediaPlaySrc(mediaId),
+          getBundledPdfJsInline(),
+          getBundledPdfJsWorkerSrc(),
+          parseResumePage(progress?.position),
+        );
+      } else if (format === "epub") {
+        mode = "epub";
+        html = buildEpubViewerHtml(mediaPlaySrc(mediaId), progress?.position);
+      } else if (TEXT_DOCUMENT_FORMATS.has(format)) {
+        mode = "text";
+        const content = await fetchAuthenticatedText(`/api/v1/media/${mediaId}/play`);
+        html = buildTextViewerHtml(content, format, progress?.percent);
+      } else {
+        setIssue("reader.unsupported");
+        return;
       }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (modeRef.current === "pdf" && pagesRef.current > 0) {
-        const percent = Math.round((pageRef.current / pagesRef.current) * 100);
-        saveReadProgress(mediaId, pageRef.current, percent).catch(() => {});
-      }
+      if (live) setViewer({ mode, source: { html }, converting });
     };
-  }, [mediaId]);
+    load().catch((e) => {
+      if (live) setIssue(forbidden(e) ? "error.forbidden" : "reader.failed");
+    });
+    return () => {
+      live = false;
+    };
+  }, [mediaId, attempt, last]);
+  useEffect(() => {
+    if (!viewer || ready || issue) return;
+    const timer = setTimeout(() => setIssue("reader.failed"), 90000);
+    return () => clearTimeout(timer);
+  }, [viewer, ready, issue]);
 
-  const onWebMessage = useCallback((event: WebViewMessageEvent) => {
+  async function checkConversion() {
+    if (checking) return;
+    setChecking(true);
     try {
-      const msg = JSON.parse(event.nativeEvent.data) as {
-        type: string;
-        page?: number;
-        pages?: number;
-        message?: string;
-      };
-      if (msg.type === "ready" || msg.type === "page") {
-        if (msg.page) {
-          pageRef.current = msg.page;
-          setPage(msg.page);
-        }
-        if (msg.pages) {
-          pagesRef.current = msg.pages;
-          setPages(msg.pages);
-        }
-      }
-      if (msg.type === "error" && msg.message) {
-        setError(msg.message);
-      }
-    } catch {
-      /* ignore malformed messages */
+      const info = await fetchDocumentPreviewInfo(mediaId);
+      if (info.conversion_enabled === false) setIssue("reader.disabled");
+      else if (info.error) setIssue("reader.failed");
+      else if (info.preview_ready) setViewer((v) => (v ? { ...v, converting: false } : v));
+    } catch (e) {
+      setIssue(forbidden(e) ? "error.forbidden" : "reader.failed");
+    } finally {
+      setChecking(false);
     }
-  }, []);
-
-  if (loading) return <LoadingState label={t("reader.loading")} />;
-
-  if (notReady || error || !html) {
-    return (
-      <Screen>
-        <View style={styles.center}>
-          <Text style={styles.text}>{error || t("reader.not_ready")}</Text>
-        </View>
-      </Screen>
-    );
   }
 
+  function onMessage(event: WebViewMessageEvent) {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data);
+      if (msg.type === "error") {
+        setIssue(msg.status === 403 ? "error.forbidden" : "reader.failed");
+        return;
+      }
+      if (msg.type === "toc" && Array.isArray(msg.titles)) {
+        setChapters(msg.titles.map((v: unknown) => String(v)));
+        return;
+      }
+      const progress = viewerProgress(msg);
+      if (!progress) return;
+      // If reading the saved position failed, don't overwrite it with the initial page.
+      if (!missingProgress || ready) {
+        update.current(progress);
+        setMissingProgress(false);
+      }
+      setReady(true);
+      setNav({
+        page: msg.page || 0,
+        pages: msg.pages || 0,
+        percent: progress.percent,
+        first: msg.type === "page" ? msg.page === 1 : !!msg.atStart,
+        last: msg.type === "page" ? msg.page === msg.pages : !!msg.atEnd,
+      });
+    } catch {
+      /* Ignore non-viewer messages. */
+    }
+  }
+  const inject = (expr: string) => web.current?.injectJavaScript(expr + ";true;");
+  const turn = (delta: number) =>
+    inject(
+      viewer?.mode === "pdf"
+        ? "window.goToPage(" + (nav.page + delta) + ")"
+        : "window.turnPage(" + delta + ")",
+    );
+  const canRetry = issue === "reader.failed";
   return (
-    <Screen>
-      <View style={styles.header}>
-        <Text style={styles.titleText} numberOfLines={1}>
-          {title}
-        </Text>
-        {mode === "pdf" && pages > 0 ? (
-          <Text style={styles.pageIndicator}>
-            {page} / {pages}
-          </Text>
-        ) : null}
-      </View>
-      <WebView
-        ref={webRef}
-        originWhitelist={["*"]}
-        source={{ html }}
-        style={styles.webview}
-        onMessage={onWebMessage}
-        javaScriptEnabled
-        domStorageEnabled
-        mixedContentMode="always"
-        nestedScrollEnabled
-        setBuiltInZoomControls
-        setDisplayZoomControls={false}
-        startInLoadingState
-        onError={() => setError(t("reader.not_ready"))}
-        onHttpError={() => setError(t("reader.not_ready"))}
-        renderLoading={() => (
-          <View style={styles.loader}>
-            <ActivityIndicator color={colors.brand} size="large" />
-          </View>
-        )}
+    <Screen area="reader" padded={false}>
+      <Stack.Screen
+        options={{
+          title: document.title || t("common.read"),
+          headerRight: () => (document.title ? <DocumentDownload id={mediaId} {...document} /> : null),
+        }}
       />
+      {issue ? (
+        <EmptyState message={t(issue)} retry={canRetry ? () => retry((n) => n + 1) : undefined} />
+      ) : (
+        <View style={{ flex: 1 }}>
+          {viewer && (
+            <WebView
+              key={attempt}
+              ref={web}
+              source={viewer.source}
+              originWhitelist={["*"]}
+              javaScriptEnabled
+              style={{ flex: 1, backgroundColor: colors.background }}
+              onMessage={onMessage}
+              onShouldStartLoadWithRequest={(request) =>
+                request.url === "about:blank" ||
+                request.url === "about:srcdoc" ||
+                request.url.startsWith("data:") ||
+                request.url.startsWith("blob:")
+              }
+              onError={() => setIssue("reader.failed")}
+              onHttpError={(event) =>
+                setIssue(event.nativeEvent.statusCode === 403 ? "error.forbidden" : "reader.failed")
+              }
+              mixedContentMode="always"
+              setDisplayZoomControls={false}
+              setBuiltInZoomControls={false}
+            />
+          )}
+          {!ready && (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+              <LoadingState label={t(viewer?.converting ? "reader.not_ready" : "reader.loading")} />
+              {viewer?.converting && (
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.retry}
+                  disabled={checking}
+                  onPress={checkConversion}
+                >
+                  <Text style={{ color: colors.brand }}>
+                    {t(checking ? "common.loading" : "reader.check")}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+      )}
+      {(failed || (missingProgress && ready)) && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={missingProgress ? () => retry((n) => n + 1) : retrySync}
+          style={styles.retry}
+        >
+          <Text style={{ color: colors.accent }}>
+            {t("reader.progressError")} · {t("common.retry")}
+          </Text>
+        </Pressable>
+      )}
+      {ready && !issue && viewer?.mode !== "text" && (
+        <View style={styles.controls}>
+          {chapters.length > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("reader.toc")}
+              style={styles.key}
+              onPress={() => showToc(true)}
+            >
+              <Ionicons name="list" color={colors.brand} size={23} />
+            </Pressable>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("reader.prev")}
+            style={styles.key}
+            disabled={nav.first}
+            onPress={() => turn(-1)}
+          >
+            <Ionicons name="chevron-back" color={nav.first ? colors.borderLight : colors.brand} size={23} />
+          </Pressable>
+          <Text accessibilityLiveRegion="polite" style={styles.counter}>
+            {nav.pages
+              ? nav.page.toLocaleString(locale) + " / " + nav.pages.toLocaleString(locale)
+              : new Intl.NumberFormat(locale, { style: "percent" }).format(nav.percent)}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("reader.next")}
+            style={styles.key}
+            disabled={nav.last}
+            onPress={() => turn(1)}
+          >
+            <Ionicons name="chevron-forward" color={nav.last ? colors.borderLight : colors.brand} size={23} />
+          </Pressable>
+          {viewer?.mode === "pdf" && (
+            <Pressable
+              style={styles.key}
+              accessibilityRole="button"
+              accessibilityLabel={t("photo.zoom") + " / " + t("photo.fit")}
+              onPress={() => inject("window.zoomPage()")}
+            >
+              <Ionicons name="scan-outline" size={21} color={colors.brand} />
+            </Pressable>
+          )}
+        </View>
+      )}
+      <Modal visible={toc} onRequestClose={() => showToc(false)} animationType="slide">
+        <SafeAreaView style={{ flex: 1, padding: 16, backgroundColor: colors.background }}>
+          <View style={styles.controls}>
+            <Text style={typography.title}>{t("reader.toc")}</Text>
+            <Pressable accessibilityRole="button" style={styles.key} onPress={() => showToc(false)}>
+              <Text style={{ color: colors.brand }}>{t("common.close")}</Text>
+            </Pressable>
+          </View>
+          <FlatList
+            data={chapters}
+            keyExtractor={(_, i) => String(i)}
+            renderItem={({ item, index }) => (
+              <Pressable
+                style={styles.chapter}
+                accessibilityRole="button"
+                onPress={() => {
+                  showToc(false);
+                  inject("window.jumpChapter(" + index + ")");
+                }}
+              >
+                <Text style={typography.body}>{item}</Text>
+              </Pressable>
+            )}
+          />
+        </SafeAreaView>
+      </Modal>
     </Screen>
   );
 }
-
 const styles = StyleSheet.create({
-  header: {
+  controls: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: spacing.md,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
-  titleText: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "700" },
-  pageIndicator: { color: colors.textSecondary, fontSize: 14, fontWeight: "600" },
-  webview: { flex: 1, backgroundColor: colors.background },
-  loader: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.lg },
-  text: { color: colors.textSecondary, fontSize: 16, textAlign: "center" },
+  key: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  counter: { flex: 1, textAlign: "center", color: colors.text, fontWeight: "600" },
+  retry: { minHeight: 44, alignItems: "center", justifyContent: "center" },
+  chapter: { borderBottomColor: colors.borderLight, borderBottomWidth: 1, paddingVertical: 16 },
 });

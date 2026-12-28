@@ -1,14 +1,15 @@
+import { Ionicons } from "@expo/vector-icons";
+import { useEffect } from "react";
+import { tabHeight, useBarHeight } from "@/components/Screen";
+import { useT } from "@/i18n";
 import { useSegments } from "expo-router";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { BackHandler, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import MusicCoverArt from "@/components/player/MusicCoverArt";
 import MusicLyricsPanel from "@/components/player/MusicLyricsPanel";
 import MusicTransportButtons from "@/components/player/MusicTransportButtons";
 import { colors, radius, spacing } from "@/constants/theme";
 import { useMusicPlayerStore } from "@/store/musicPlayer";
-
-const TAB_BAR_HEIGHT = 68;
-const BAR_HEIGHT = 88;
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -35,6 +36,7 @@ export default function FloatingMusicBar() {
   const artist = useMusicPlayerStore((s) => s.artist);
   const albumTitle = useMusicPlayerStore((s) => s.albumTitle);
   const coverUri = useMusicPlayerStore((s) => s.coverUri);
+  const failed = useMusicPlayerStore((s) => s.failed);
   const playing = useMusicPlayerStore((s) => s.playing);
   const position = useMusicPlayerStore((s) => s.position);
   const duration = useMusicPlayerStore((s) => s.duration);
@@ -49,14 +51,29 @@ export default function FloatingMusicBar() {
   const canGoPrev = queue.length > 0 && (position > 3 || queueIndex > 0);
   const canGoNext = queue.length > 0 && queueIndex + 1 < queue.length;
   const barVisible =
-    !inAuth && active && !onPlayerScreen && !previewBarHidden && !videoPausedMusic && !!mediaId;
+    !inAuth &&
+    active &&
+    segments[0] !== "photo" &&
+    segments[0] !== "reader" &&
+    !onPlayerScreen &&
+    !previewBarHidden &&
+    !videoPausedMusic &&
+    !!mediaId;
 
+  const t = useT();
+  useEffect(() => {
+    if (!barVisible || !lyricsExpanded) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      setLyricsExpanded(false);
+      return true;
+    });
+    return () => listener.remove();
+  }, [barVisible, lyricsExpanded, setLyricsExpanded]);
   if (!barVisible || !mediaId) return null;
 
   const progress = duration > 0 ? Math.min(100, (position / duration) * 100) : 0;
-  const subtitle = [artist, albumTitle].filter(Boolean).join(" — ");
-  const bottomOffset = (onTabs ? TAB_BAR_HEIGHT : 0) + insets.bottom;
-  const overlayHeight = windowHeight - bottomOffset - BAR_HEIGHT;
+  const subtitle = [artist || t("music.unknown"), albumTitle].filter(Boolean).join(" — ");
+  const bottomOffset = onTabs ? tabHeight(insets.bottom) : insets.bottom;
 
   const toggleLyrics = () => setLyricsExpanded(!lyricsExpanded);
 
@@ -77,80 +94,89 @@ export default function FloatingMusicBar() {
   );
 
   return (
-    <View style={[styles.wrap, { bottom: bottomOffset }]} pointerEvents="box-none">
-      <View
-        style={[
-          styles.lyricsOverlay,
-          { height: overlayHeight, top: -overlayHeight },
-          !lyricsExpanded && styles.lyricsHidden,
-        ]}
-        pointerEvents={lyricsExpanded ? "auto" : "none"}
-      >
-        <View
-          style={[
-            styles.lyricsInner,
-            isLandscape && styles.lyricsInnerLandscape,
-            {
-              paddingTop: isLandscape ? insets.top + spacing.sm : insets.top + spacing.sm,
-              paddingLeft: insets.left + spacing.sm,
-              paddingRight: insets.right + spacing.sm,
-            },
-          ]}
-        >
-          {artBlock}
-          <View style={[styles.lyricsBody, isLandscape && styles.lyricsBodyLandscape]}>
-            <MusicLyricsPanel
-              mediaId={mediaId}
-              position={position}
-              playing={playing}
-              variant="fullscreen"
-              landscape={isLandscape}
-            />
+    <View
+      style={[styles.wrap, { bottom: bottomOffset }, lyricsExpanded && { top: 0 }]}
+      pointerEvents="box-none"
+    >
+      {lyricsExpanded && (
+        <View style={styles.lyricsOverlay}>
+          <View
+            style={[
+              styles.lyricsInner,
+              isLandscape && styles.lyricsInnerLandscape,
+              {
+                paddingTop: insets.top + spacing.sm,
+                paddingLeft: insets.left + spacing.sm,
+                paddingRight: insets.right + spacing.sm,
+              },
+            ]}
+          >
+            {artBlock}
+            <View style={[styles.lyricsBody, isLandscape && styles.lyricsBodyLandscape]}>
+              <MusicLyricsPanel
+                mediaId={mediaId}
+                position={position}
+                playing={playing}
+                variant="fullscreen"
+                landscape={isLandscape}
+              />
+            </View>
           </View>
         </View>
-      </View>
+      )}
 
-      <View style={styles.bar} pointerEvents="auto">
+      <View
+        style={[styles.bar, { paddingLeft: insets.left, paddingRight: insets.right }]}
+        pointerEvents="auto"
+        onLayout={(e) => useBarHeight.setState({ height: e.nativeEvent.layout.height })}
+      >
         <View style={styles.progressTrack}>
           <View style={[styles.progressFill, { width: `${progress}%` }]} />
         </View>
 
-        <View style={styles.mainRow}>
-          <Pressable style={styles.expandBtn} onPress={toggleLyrics} hitSlop={8}>
-            <Text style={styles.expandGlyph}>{lyricsExpanded ? "▼" : "▲"}</Text>
-          </Pressable>
-
+        <Pressable
+          style={styles.mainRow}
+          onPress={toggleLyrics}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: lyricsExpanded }}
+          accessibilityLabel={
+            title + ", " + subtitle + ", " + t(lyricsExpanded ? "music.collapse" : "music.expand")
+          }
+        >
+          <MusicCoverArt uri={coverUri} style={{ width: 42, height: 42, borderRadius: 9 }} iconSize={24} />
           <View style={styles.meta}>
             <Text style={styles.titleText} numberOfLines={1}>
               {title}
             </Text>
-            {subtitle ? (
-              <Text style={styles.subtitleText} numberOfLines={1}>
-                {subtitle}
-              </Text>
-            ) : null}
+            <Text style={[styles.subtitleText, failed && { color: colors.error }]} numberOfLines={1}>
+              {failed ? t("player.error") : subtitle}
+            </Text>
+          </View>
+          {windowWidth >= 380 && (
             <Text style={styles.timeInline}>
               {formatTime(position)} / {formatTime(duration)}
             </Text>
-          </View>
-
-          <MusicTransportButtons
-            playing={playing}
-            canGoPrev={canGoPrev}
-            canGoNext={canGoNext}
-            onPrev={prev}
-            onToggle={toggle}
-            onNext={next}
-            onStop={stop}
-            compact
+          )}
+          <Ionicons
+            name={lyricsExpanded ? "chevron-down" : "chevron-up"}
+            size={20}
+            color={colors.textSecondary}
           />
-        </View>
+        </Pressable>
+        <MusicTransportButtons
+          playing={playing}
+          failed={failed}
+          canGoPrev={canGoPrev}
+          canGoNext={canGoNext}
+          onPrev={prev}
+          onToggle={toggle}
+          onNext={next}
+          onStop={stop}
+        />
       </View>
     </View>
   );
 }
-
-export const MUSIC_BAR_TOTAL_HEIGHT = BAR_HEIGHT;
 
 const styles = StyleSheet.create({
   wrap: {
@@ -159,17 +185,11 @@ const styles = StyleSheet.create({
     right: 0,
     zIndex: 200,
     elevation: 24,
-    pointerEvents: "box-none",
   },
   lyricsOverlay: {
-    position: "absolute",
-    left: 0,
-    right: 0,
+    flex: 1,
     backgroundColor: colors.background,
     zIndex: 1,
-  },
-  lyricsHidden: {
-    opacity: 0,
   },
   lyricsInner: {
     flex: 1,
@@ -240,11 +260,10 @@ const styles = StyleSheet.create({
     paddingLeft: spacing.md,
   },
   bar: {
-    backgroundColor: "#0a0a0a",
+    backgroundColor: colors.card,
     borderTopWidth: 1,
     borderTopColor: colors.border,
-    minHeight: BAR_HEIGHT,
-    paddingBottom: 8,
+    paddingBottom: 5,
     zIndex: 2,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: -4 },
@@ -259,23 +278,9 @@ const styles = StyleSheet.create({
   mainRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: spacing.sm,
-    paddingTop: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
     gap: spacing.sm,
-  },
-  expandBtn: {
-    width: 36,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  expandGlyph: {
-    color: colors.textSecondary,
-    fontSize: 16,
-    fontWeight: "700",
-    lineHeight: 20,
-    textAlign: "center",
   },
   meta: {
     flex: 1,

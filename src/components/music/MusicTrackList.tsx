@@ -1,9 +1,10 @@
 import { useCallback, useMemo } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View, type ListRenderItemInfo } from "react-native";
+import { Alert, FlatList, Pressable, StyleSheet, Text, View, type ListRenderItemInfo } from "react-native";
 import type { MusicTrackRow } from "@/api/types";
 import NowPlayingIndicator from "@/components/music/NowPlayingIndicator";
 import { colors, radius, spacing } from "@/constants/theme";
-import { t } from "@/i18n";
+import { checkPlaybackAccess } from "@/api/client";
+import { useT } from "@/i18n";
 import { formatDuration } from "@/lib/mediaUrl";
 import { trackRowsToMusicTracks } from "@/lib/musicQueue";
 import { useMusicPlayerStore } from "@/store/musicPlayer";
@@ -13,6 +14,7 @@ type Props = {
 };
 
 export default function MusicTrackList({ tracks }: Props) {
+  const t = useT();
   const currentMediaId = useMusicPlayerStore((s) => s.mediaId);
   const playing = useMusicPlayerStore((s) => s.playing);
   const playTrack = useMusicPlayerStore((s) => s.playTrack);
@@ -24,30 +26,28 @@ export default function MusicTrackList({ tracks }: Props) {
   const queue = useMemo(() => trackRowsToMusicTracks(sortedTracks), [sortedTracks]);
 
   const playAt = useCallback(
-    (mediaId: number) => {
+    async (mediaId: number) => {
+      try {
+        if (!(await checkPlaybackAccess())) return Alert.alert(t("error.forbidden"));
+      } catch {
+        return Alert.alert(t("error.network"));
+      }
       const index = queue.findIndex((track) => track.mediaId === mediaId);
       if (index < 0) return;
-      playTrack(queue[index]!, queue, index);
+      playTrack(queue[index]!, queue);
     },
-    [playTrack, queue],
-  );
-
-  const header = (
-    <View style={styles.headerRow}>
-      <Text style={[styles.headerText, styles.colIndex]}>#</Text>
-      <Text style={[styles.headerText, styles.colTitle]}>{t("music.col_title")}</Text>
-      <Text style={[styles.headerText, styles.colArtist]}>{t("music.col_artist")}</Text>
-      <Text style={[styles.headerText, styles.colDuration]}>{t("music.col_duration")}</Text>
-    </View>
+    [playTrack, queue, t],
   );
 
   const renderRow = ({ item, index }: ListRenderItemInfo<MusicTrackRow>) => {
     const isCurrent = currentMediaId === item.media_id;
-    const artist = item.artist || item.album_artist || "Various Artists";
+    const artist = item.artist || item.album_artist || t("music.unknown");
     const duration = item.duration ? formatDuration(item.duration) : "—";
 
     return (
       <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: isCurrent }}
         onPress={() => playAt(item.media_id)}
         style={[styles.row, isCurrent && styles.rowActive]}
       >
@@ -58,12 +58,14 @@ export default function MusicTrackList({ tracks }: Props) {
             <Text style={styles.indexText}>{item.track_number || index + 1}</Text>
           )}
         </View>
-        <Text style={[styles.cell, styles.colTitle, isCurrent && styles.cellActive]} numberOfLines={1}>
-          {item.title}
-        </Text>
-        <Text style={[styles.cell, styles.colArtist]} numberOfLines={1}>
-          {artist}
-        </Text>
+        <View style={styles.colTitle}>
+          <Text style={[styles.cell, isCurrent && styles.cellActive]} numberOfLines={1}>
+            {item.title}
+          </Text>
+          <Text style={styles.colArtist} numberOfLines={1}>
+            {artist}
+          </Text>
+        </View>
         <Text style={[styles.cell, styles.colDuration, styles.durationText]} numberOfLines={1}>
           {duration}
         </Text>
@@ -75,7 +77,6 @@ export default function MusicTrackList({ tracks }: Props) {
     <FlatList
       data={sortedTracks}
       keyExtractor={(item) => String(item.id)}
-      ListHeaderComponent={header}
       contentContainerStyle={styles.list}
       removeClippedSubviews={false}
       renderItem={renderRow}
@@ -84,24 +85,7 @@ export default function MusicTrackList({ tracks }: Props) {
 }
 
 const styles = StyleSheet.create({
-  list: {
-    paddingBottom: 140,
-    paddingHorizontal: spacing.sm,
-  },
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 10,
-    paddingHorizontal: spacing.sm,
-    marginBottom: 4,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  headerText: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: "600",
-  },
+  list: { paddingBottom: spacing.md },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -111,7 +95,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   rowActive: {
-    backgroundColor: colors.accentBg,
+    backgroundColor: colors.brandSoft,
   },
   colIndex: {
     width: 32,
@@ -120,14 +104,14 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   colTitle: { flex: 2, minWidth: 0, marginRight: 8 },
-  colArtist: { flex: 1.5, minWidth: 0, marginRight: 8 },
+  colArtist: { color: colors.textSecondary, fontSize: 13, marginTop: 4 },
   colDuration: { width: 56, minWidth: 56 },
   cell: {
     color: colors.text,
     fontSize: 15,
   },
   cellActive: {
-    color: colors.accent,
+    color: colors.brand,
     fontWeight: "600",
   },
   indexText: {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { fetchMediaLyrics } from "@/api/client";
 import { colors, radius, spacing } from "@/constants/theme";
-import { t } from "@/i18n";
+import { useT } from "@/i18n";
 import { activeLrcIndex, parseLrc } from "@/lib/lrc";
 
 const LYRIC_LINE_HEIGHT = 44;
@@ -22,6 +22,7 @@ export default function MusicLyricsPanel({
   variant = "inline",
   landscape = false,
 }: Props) {
+  const t = useT();
   const { height: windowHeight } = useWindowDimensions();
   const lyricsScrollRef = useRef<ScrollView>(null);
   const [lrcRaw, setLrcRaw] = useState("");
@@ -76,7 +77,9 @@ export default function MusicLyricsPanel({
             style={[
               styles.lyricLine,
               fullscreen && styles.lyricLineFullscreen,
-              idx === activeIdx ? [styles.lyricActive, fullscreen && styles.lyricActiveFullscreen] : undefined,
+              idx === activeIdx
+                ? [styles.lyricActive, fullscreen && styles.lyricActiveFullscreen]
+                : undefined,
               idx < activeIdx ? styles.lyricPast : undefined,
             ]}
           >

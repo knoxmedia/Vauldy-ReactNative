@@ -28,6 +28,7 @@ export type MediaItem = {
   status: string;
   created_at?: string;
   last_play_at?: string;
+  position?: number;
   completed?: number;
   release_date?: string;
   year?: number;
@@ -70,9 +71,10 @@ export type MusicTrackRow = {
 };
 
 export type HistoryItem = {
+  file_path?: string;
   media_id: number;
   title: string;
-  file_type: string;
+  file_type?: string;
   library_id: number;
   library_type?: string;
   position: number;
@@ -115,6 +117,9 @@ export type DocumentDetail = {
   author?: string;
   format?: string;
   pages?: number;
+  page_count?: number;
+  description?: string;
+  year?: number;
   file_path?: string;
 };
 
@@ -123,10 +128,11 @@ export type DocumentPreviewInfo = {
   preview_ready: boolean;
   preview_url?: string;
   conversion_enabled?: boolean;
+  error?: string;
 };
 
 export type ReadProgress = {
-  position: number;
+  position: string;
   percent: number;
   updated_at?: string;
 };

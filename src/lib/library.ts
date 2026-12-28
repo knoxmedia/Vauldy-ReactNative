@@ -1,3 +1,4 @@
+import type { MessageKey } from "@/i18n";
 const TV_TYPES = new Set(["tv", "anime"]);
 const MUSIC_TYPES = new Set(["music"]);
 const PHOTO_TYPES = new Set(["photo"]);
@@ -27,7 +28,7 @@ export function libraryFileType(type: string): string | undefined {
   return undefined;
 }
 
-export function libraryTypeLabel(type: string, t: (key: string) => string): string {
+export function libraryTypeLabel(type: string, t: (key: MessageKey) => string): string {
   const map: Record<string, string> = {
     movie: t("library.type.movie"),
     tv: t("library.type.tv"),

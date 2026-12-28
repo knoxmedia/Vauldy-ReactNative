@@ -10,6 +10,7 @@ export type ParsedMediaMeta = {
   bitrate?: number;
   fps: string;
   poster: string;
+  backdrop: string;
 };
 
 function readNameList(...sources: unknown[]): string[] {
@@ -57,6 +58,7 @@ export function parseMediaMeta(metaJson?: string): ParsedMediaMeta {
     container: "",
     fps: "",
     poster: "",
+    backdrop: "",
   };
   if (!metaJson) return empty;
   try {
@@ -73,6 +75,7 @@ export function parseMediaMeta(metaJson?: string): ParsedMediaMeta {
         release_date?: string;
         rating?: number;
         poster?: string;
+        backdrop?: string;
         genres?: string[];
         extra?: Record<string, unknown>;
       };
@@ -108,6 +111,7 @@ export function parseMediaMeta(metaJson?: string): ParsedMediaMeta {
       out.director = readNameList(extra.director, extra.directors, extra.crew);
       const metaPoster = typeof extra.poster === "string" ? extra.poster : "";
       const scrapePoster = typeof scrape.poster === "string" ? scrape.poster : "";
+      out.backdrop = String(extra.backdrop || extra.backdrop_url || scrape.backdrop || "").trim();
       out.poster = (metaPoster || scrapePoster).trim();
     }
     return out;

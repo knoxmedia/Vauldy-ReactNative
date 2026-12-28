@@ -15,29 +15,32 @@ import type {
   SessionUserInfo,
 } from "./types";
 
-let onUnauthorized: (() => void) | null = null;
-
-export function setUnauthorizedHandler(fn: () => void) {
-  onUnauthorized = fn;
-}
-
 function createApi(): AxiosInstance {
   const instance = axios.create({ timeout: 120000 });
-  instance.interceptors.request.use((config) => {
-    const base = useConfigStore.getState().serverUrl;
-    if (base) config.baseURL = base;
-    const token = useAuthStore.getState().token;
-    if (token) config.headers.Authorization = `Bearer ${token}`;
-    return config;
-  });
+  instance.interceptors.request.use(
+    (config) => {
+      const base = useConfigStore.getState().serverUrl;
+      if (base) config.baseURL = base;
+      const token = useAuthStore.getState().token;
+      if (token && !config.headers.Authorization) config.headers.Authorization = `Bearer ${token}`;
+      return config;
+    },
+    undefined,
+    { synchronous: true },
+  );
   instance.interceptors.response.use(
     (res) => res,
     (err) => {
       const status = err?.response?.status;
       const url: string = err?.config?.url || "";
-      if (status === 401 && !url.includes("/user/login")) {
+      if (
+        status === 401 &&
+        !url.includes("/user/login") &&
+        err.config.baseURL === useConfigStore.getState().serverUrl &&
+        useAuthStore.getState().token &&
+        err.config.headers.Authorization === "Bearer " + useAuthStore.getState().token
+      ) {
         useAuthStore.getState().clearSession();
-        onUnauthorized?.();
       }
       return Promise.reject(err);
     },
@@ -47,14 +50,13 @@ function createApi(): AxiosInstance {
 
 const api = createApi();
 
-export async function checkHealth(): Promise<boolean> {
-  const { data } = await api.get<{ status: string }>("/health");
-  return data?.status === "ok";
-}
-
-export async function fetchBranding(): Promise<BrandingInfo> {
-  const { data } = await api.get<BrandingInfo>("/api/v1/branding");
-  return data;
+// Never attach the current server's credentials when testing another server.
+export async function probeServer(baseURL: string, signal?: AbortSignal) {
+  const probe = axios.create({ baseURL, signal, timeout: 12000 });
+  const { data } = await probe.get<{ status: string }>("/health");
+  if (data?.status !== "ok") throw new Error("health");
+  const info = await probe.get<BrandingInfo>("/api/v1/branding").catch(() => null);
+  return info?.data.app_name || "Vauldy";
 }
 
 export async function login(username: string, password: string): Promise<string> {
@@ -70,8 +72,11 @@ export async function logout(): Promise<void> {
   }
 }
 
-export async function fetchUserInfo(): Promise<SessionUserInfo> {
-  const { data } = await api.get<SessionUserInfo>("/api/v1/user/info");
+export async function fetchUserInfo(token?: string): Promise<SessionUserInfo> {
+  const { data } = await api.get<SessionUserInfo>(
+    "/api/v1/user/info",
+    token ? { headers: { Authorization: "Bearer " + token } } : {},
+  );
   return data;
 }
 
@@ -176,7 +181,7 @@ export async function fetchReadProgress(mediaId: number): Promise<ReadProgress |
   return data;
 }
 
-export async function saveReadProgress(mediaId: number, position: number, percent: number): Promise<void> {
+export async function saveReadProgress(mediaId: number, position: string, percent: number): Promise<void> {
   await api.post(`/api/v1/media/${mediaId}/read-progress`, { position, percent });
 }
 
@@ -194,4 +199,30 @@ export async function playbackEnd(mediaId: number): Promise<void> {
   } catch {
     /* ignore */
   }
+}
+
+export async function fetchDocuments(id: number) {
+  const { data } = await api.get<{ items: DocumentDetail[] }>(`/api/v1/library/${id}/documents`);
+  return data.items;
+}
+
+export async function fetchRecentDocuments(id: number) {
+  const { data } = await api.get<{ items: (DocumentDetail & ReadProgress)[] }>(
+    `/api/v1/library/${id}/documents/recent`,
+  );
+  return data.items;
+}
+
+export function forbidden(error: unknown) {
+  return axios.isAxiosError(error) && error.response?.status === 403;
+}
+
+export async function checkPlaybackAccess() {
+  const { token, canPlay } = useAuthStore.getState();
+  if (!token) return false;
+  if (canPlay !== null) return canPlay;
+  const profile = await fetchUserInfo();
+  if (useAuthStore.getState().token !== token) return false;
+  useAuthStore.setState({ canPlay: profile.can_play === true, canDownload: !!profile.can_download });
+  return profile.can_play === true;
 }

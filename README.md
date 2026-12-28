@@ -2,15 +2,16 @@
 
 Mobile client for [Vauldy](https://github.com/knoxmedia/Vauldy) media server. Cross-platform (Android / iOS) app built with Expo and React Native.
 
-## Phase 1 (MVP)
+## Features
 
 - Server setup and JWT login
-- Home: libraries, continue watching, recently added
-- Browse libraries (video / music / photo / document)
+- Home with separate playback and details actions, library shortcuts and recent additions
+- Three-column movie posters, music queues and a two-row mini player
 - Media detail, favorites
 - Video/audio playback (HLS / direct stream)
-- Photo lightbox, document reader (PDF / Office preview)
-- Settings: language, server URL, logout
+- Monthly photo galleries with swipe navigation and zoom
+- PDF and Office previews, EPUB chapters, text and HTML reading with position sync
+- Five interface languages with local switching and optional account sync
 
 ## Prerequisites
 
@@ -26,7 +27,19 @@ npm install
 npx expo start
 ```
 
-Configure the Vauldy server URL on first launch (default `http://127.0.0.1:8200`). Demo login: `admin` / `admin123`.
+Configure the Vauldy server URL on first launch and sign in with your server account. The default URL is `http://127.0.0.1:8200`.
+
+The install script embeds PDF.js, JSZip and epub.js locally for the reader. If your package manager disables lifecycle scripts, run `node scripts/embed-pdfjs.mjs` before starting Expo. Rebuild an existing custom development client to include the native file sharing module.
+
+### Language preferences
+
+The globe on the setup and sign-in screens remembers the device language choice. A manual selection wins for that sign-in, including password retries. Later sign-ins use the account preference when available. Signing out restores the pre-login language.
+
+Under **Profile → App language**, changes take effect immediately. **Save to account** also updates the preferred audio and subtitle languages on the current Vauldy server.
+
+### Checks
+
+Run `npm run typecheck` and `npm run test:ui` for static checks and regression tests. Use a device and a test server to verify native media playback, gesture handling, document conversion and system file sharing.
 
 ### Run on a physical device (recommended, no Android SDK)
 
@@ -54,8 +67,8 @@ app/           Expo Router screens
 src/api/       Vauldy REST client
 src/components/ Shared UI
 src/constants/ Theme (aligned with Vauldy Web)
-src/i18n/      zh-CN / en
-src/lib/       Media URL helpers
+src/i18n/      zh-CN / zh-TW / en / ja / ko
+src/lib/       Media helpers and document viewers
 src/store/     Auth & server config (Zustand)
 doc/           Requirements specification
 ```

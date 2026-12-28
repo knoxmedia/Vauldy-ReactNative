@@ -1,7 +1,8 @@
 import { Audio, ResizeMode, Video, type AVPlaybackStatus } from "expo-av";
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { AppState, StyleSheet, View } from "react-native";
 import { playbackEnd, playbackStart, saveProgress } from "@/api/client";
+import { useAuthStore } from "@/store/auth";
 import { useMusicPlayerStore } from "@/store/musicPlayer";
 
 const PROGRESS_SAVE_INTERVAL_MS = 30_000;
@@ -21,178 +22,96 @@ async function configureAudioSession() {
 }
 
 export default function GlobalMusicEngine() {
-  const videoRef = useRef<Video>(null);
-  const active = useMusicPlayerStore((s) => s.active);
-  const playUri = useMusicPlayerStore((s) => s.playUri);
+  const uri = useMusicPlayerStore((s) => s.playUri);
   const mediaId = useMusicPlayerStore((s) => s.mediaId);
-  const playing = useMusicPlayerStore((s) => s.playing);
-  const registerHandlers = useMusicPlayerStore((s) => s.registerHandlers);
-  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
-  const syncPlayback = useMusicPlayerStore((s) => s.syncPlayback);
-
-  const mediaIdRef = useRef<number | null>(null);
-  const lastPosition = useRef(0);
-  const lastSavedPosition = useRef(0);
-  const startedRef = useRef(false);
-
+  const session = useMusicPlayerStore((s) => s.session);
   useEffect(() => {
     void configureAudioSession();
   }, []);
+  if (!uri || !mediaId) return null;
+  // Changing track or retrying creates exactly one native source and one progress timer.
+  return <Track key={session} {...{ uri, mediaId, session }} />;
+}
+
+function Track({ uri, mediaId, session }: { uri: string; mediaId: number; session: number }) {
+  const ref = useRef<Video>(null);
+  const token = useRef(useAuthStore.getState().token);
+  const playing = useMusicPlayerStore((s) => s.playing && !s.videoPausedMusic);
+  const position = useRef(0);
+  const lastSaved = useRef(0);
+  const finished = useRef(false);
 
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active" && useMusicPlayerStore.getState().playing) {
-        void videoRef.current?.playAsync().catch(() => {});
-      }
-    });
-    return () => sub.remove();
-  }, []);
-
-  const persistProgress = useCallback((completed = false) => {
-    const id = mediaIdRef.current;
-    if (!id) return;
-    const pos = Math.floor(lastPosition.current);
-    if (pos <= 0 && !completed) return;
-    if (!completed && pos === lastSavedPosition.current) return;
-    lastSavedPosition.current = pos;
-    saveProgress(id, pos, completed).catch(() => {});
-  }, []);
-
-  const unload = useCallback(async () => {
-    const id = mediaIdRef.current;
-    const video = videoRef.current;
-    if (id) {
-      persistProgress(false);
-      playbackEnd(id).catch(() => {});
-    }
-    mediaIdRef.current = null;
-    startedRef.current = false;
-    lastPosition.current = 0;
-    lastSavedPosition.current = 0;
-    if (video) {
-      try {
-        await video.stopAsync();
-        await video.unloadAsync();
-      } catch {
-        /* ignore */
-      }
-    }
-  }, [persistProgress]);
-
-  const togglePlay = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video) return;
-    const status = await video.getStatusAsync();
-    if (!status.isLoaded) return;
-    if (status.isPlaying) await video.pauseAsync();
-    else await video.playAsync();
-  }, []);
-
-  const pausePlay = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video) return;
-    const status = await video.getStatusAsync();
-    if (!status.isLoaded || !status.isPlaying) return;
-    await video.pauseAsync();
-    setPlaying(false);
-  }, [setPlaying]);
-
-  const resumePlay = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video) return;
-    const status = await video.getStatusAsync();
-    if (!status.isLoaded || status.isPlaying) return;
-    await video.playAsync();
-  }, []);
-
-  const seekBy = useCallback(async (deltaSec: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const status = await video.getStatusAsync();
-    if (!status.isLoaded) return;
-    const nextMs = Math.max(
-      0,
-      Math.min(status.durationMillis ?? status.positionMillis, status.positionMillis + deltaSec * 1000),
-    );
-    await video.setPositionAsync(nextMs);
-  }, []);
-
-  const seekTo = useCallback(async (sec: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const status = await video.getStatusAsync();
-    if (!status.isLoaded) return;
-    const nextMs = Math.max(0, Math.min(status.durationMillis ?? 0, sec * 1000));
-    await video.setPositionAsync(nextMs);
-  }, []);
-
-  useEffect(() => {
-    registerHandlers({ togglePlay, seekBy, seekTo, pausePlay, resumePlay, unload });
-    return () => registerHandlers(null);
-  }, [registerHandlers, togglePlay, seekBy, seekTo, pausePlay, resumePlay, unload]);
-
-  useEffect(() => {
-    if (!active || !playUri || !mediaId) return;
-    const trackId = mediaId;
-    let cancelled = false;
-    mediaIdRef.current = mediaId;
-    startedRef.current = false;
-    lastPosition.current = 0;
-    lastSavedPosition.current = 0;
-    (async () => {
-      await configureAudioSession();
-      playbackStart(mediaId).catch(() => {});
-      const video = videoRef.current;
-      if (!video || cancelled) return;
-      try {
-        await video.unloadAsync();
-        await video.loadAsync({ uri: playUri }, { shouldPlay: true, progressUpdateIntervalMillis: 500 });
-      } catch {
-        if (!cancelled) setPlaying(false);
-      }
-    })();
-    const timer = setInterval(() => persistProgress(false), PROGRESS_SAVE_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-      if (mediaIdRef.current === trackId) {
-        const pos = Math.floor(lastPosition.current);
-        if (pos > 0) saveProgress(trackId, pos, false).catch(() => {});
-        playbackEnd(trackId).catch(() => {});
-      }
+    const sameUser = () => token.current && token.current === useAuthStore.getState().token;
+    if (!sameUser()) return;
+    const { registerHandlers } = useMusicPlayerStore.getState();
+    const seek = async (seconds: number, relative = false) => {
+      const player = ref.current;
+      const status = await player?.getStatusAsync();
+      if (!player || !status?.isLoaded || !sameUser()) return;
+      const desired = seconds * 1000 + (relative ? status.positionMillis : 0);
+      await player.setPositionAsync(Math.max(0, Math.min(status.durationMillis ?? Infinity, desired)));
     };
-  }, [active, playUri, mediaId, persistProgress, setPlaying]);
+    registerHandlers({ seekTo: (sec) => seek(sec), seekBy: (sec) => seek(sec, true) });
+    void playbackStart(mediaId);
+    const persist = () => {
+      const value = Math.floor(position.current);
+      if (!sameUser() || finished.current || value <= 0 || value === lastSaved.current) return;
+      lastSaved.current = value;
+      void saveProgress(mediaId, value).catch(() => {
+        lastSaved.current = 0;
+      });
+    };
+    const timer = setInterval(persist, PROGRESS_SAVE_INTERVAL_MS);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") persist();
+      else if (useMusicPlayerStore.getState().playing) void ref.current?.playAsync().catch(() => {});
+    });
+    return () => {
+      registerHandlers(null);
+      sub.remove();
+      clearInterval(timer);
+      persist();
+      if (sameUser()) void playbackEnd(mediaId);
+    };
+  }, [mediaId]);
 
-  useEffect(() => {
-    if (!active || !playing) return;
-    void videoRef.current?.playAsync().catch(() => {});
-  }, [active, playing]);
-
-  useEffect(() => {
-    if (active) return;
-    void unload();
-  }, [active, unload]);
-
-  const onPlaybackStatusUpdate = (status: AVPlaybackStatus) => {
-    if (!status.isLoaded) return;
-    const pos = status.positionMillis / 1000;
-    lastPosition.current = pos;
-    syncPlayback(pos, (status.durationMillis ?? 0) / 1000);
-    setPlaying(status.isPlaying);
-    if (!startedRef.current && pos > 0.5) startedRef.current = true;
-    if (status.didJustFinish) {
-      persistProgress(true);
-      useMusicPlayerStore.getState().onTrackEnded();
+  function current() {
+    const state = useMusicPlayerStore.getState();
+    return (
+      state.active &&
+      state.session === session &&
+      !finished.current &&
+      token.current === useAuthStore.getState().token
+    );
+  }
+  function fail() {
+    if (current()) useMusicPlayerStore.setState({ playing: false, failed: true });
+  }
+  function onStatus(status: AVPlaybackStatus) {
+    if (!current()) return;
+    if (!status.isLoaded) {
+      if (status.error) fail();
+      return;
     }
-  };
-
-  if (!active || !playUri) return null;
+    const state = useMusicPlayerStore.getState();
+    position.current = status.positionMillis / 1000;
+    state.syncPlayback(
+      position.current,
+      status.durationMillis ? status.durationMillis / 1000 : state.duration,
+    );
+    if (status.didJustFinish) {
+      finished.current = true;
+      void saveProgress(mediaId, Math.floor(position.current), true).catch(() => {});
+      state.onTrackEnded();
+    }
+  }
 
   return (
     <View pointerEvents="none" style={styles.hidden} focusable={false} accessible={false}>
       <Video
-        ref={videoRef}
-        source={{ uri: playUri }}
+        ref={ref}
+        source={{ uri }}
         style={styles.audio}
         resizeMode={ResizeMode.CONTAIN}
         useNativeControls={false}
@@ -200,7 +119,8 @@ export default function GlobalMusicEngine() {
         progressUpdateIntervalMillis={500}
         focusable={false}
         accessible={false}
-        onPlaybackStatusUpdate={onPlaybackStatusUpdate}
+        onError={fail}
+        onPlaybackStatusUpdate={onStatus}
       />
     </View>
   );

@@ -1,28 +1,35 @@
-import zhCN from "./zh-CN";
-import en from "./en";
+import { useCallback } from "react";
 import { useAuthStore } from "@/store/auth";
+import { deviceLocale, matchLocale, type Locale } from "./locale";
+import zhCN from "./zh-CN";
+import zhTW from "./zh-TW";
+import en from "./en";
+import ja from "./ja";
+import ko from "./ko";
 
-const catalogs = { "zh-CN": zhCN, en } as const;
-export type Locale = keyof typeof catalogs;
+export { languages, type Locale } from "./locale";
+export type MessageKey = keyof typeof zhCN;
+const catalogs: Record<Locale, Record<MessageKey, string>> = { "zh-CN": zhCN, "zh-TW": zhTW, en, ja, ko };
 
-export function resolveLocale(): Locale {
-  const ui = useAuthStore.getState().uiLocale;
-  if (ui && ui in catalogs) return ui as Locale;
-  return "zh-CN";
+const current = (s: ReturnType<typeof useAuthStore.getState>) =>
+  (s.token && matchLocale(s.uiLocale)) || s.localLanguage || deviceLocale();
+export function useLocale() {
+  return useAuthStore(current);
 }
-
-export function t(key: string, vars?: Record<string, string | number>): string {
-  const locale = resolveLocale();
-  const dict = catalogs[locale];
-  let text = (dict as Record<string, string>)[key] ?? (en as Record<string, string>)[key] ?? key;
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      text = text.replaceAll(`{${k}}`, String(v));
-    }
-  }
-  return text;
+export function translate(locale: Locale, key: MessageKey, vars?: Record<string, number | string>) {
+  const template = catalogs[locale][key] ?? en[key] ?? key;
+  return template.replace(/\{(\w+)\}/g, (original, name: string) => {
+    const v = vars?.[name];
+    return typeof v === "number" ? v.toLocaleString(locale) : (v ?? original);
+  });
 }
-
+export function t(key: MessageKey, vars?: Record<string, number | string>) {
+  return translate(current(useAuthStore.getState()), key, vars);
+}
 export function useT() {
-  return t;
+  const locale = useLocale();
+  return useCallback(
+    (key: MessageKey, vars?: Record<string, number | string>) => translate(locale, key, vars),
+    [locale],
+  );
 }

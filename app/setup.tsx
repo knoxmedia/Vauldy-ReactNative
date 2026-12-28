@@ -1,108 +1,81 @@
-import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
-import { useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { checkHealth, fetchBranding } from "@/api/client";
-import { colors, radius, spacing } from "@/constants/theme";
-import { t } from "@/i18n";
-import { normalizeServerUrl, useConfigStore } from "@/store/config";
+import { useEffect, useRef, useState } from "react";
+import { Text, TextInput } from "react-native";
+import { probeServer } from "@/api/client";
+import ConnectForm, { styles } from "@/components/ConnectForm";
+import { colors } from "@/constants/theme";
+import { useT } from "@/i18n";
+import { useAuthStore } from "@/store/auth";
+import { normalizeServerUrl } from "@/lib/serverUrl";
+import { useConfigStore } from "@/store/config";
 
 export default function SetupScreen() {
   const router = useRouter();
+  const t = useT();
   const serverUrl = useConfigStore((s) => s.serverUrl);
-  const setServerUrl = useConfigStore((s) => s.setServerUrl);
-  const setAppName = useConfigStore((s) => s.setAppName);
+  const token = useAuthStore((s) => s.token);
   const [url, setUrl] = useState(serverUrl || "http://127.0.0.1:8200");
   const [loading, setLoading] = useState(false);
-
+  const [error, setError] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  function cancel() {
+    request.current?.abort();
+    if (router.canGoBack()) router.back();
+    else router.replace(token ? "/(tabs)" : "/login");
+  }
   async function connect() {
-    const normalized = normalizeServerUrl(url);
-    if (!normalized) return;
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setError(false);
     setLoading(true);
     try {
-      setServerUrl(normalized);
-      const ok = await checkHealth();
-      if (!ok) throw new Error("health");
-      try {
-        const branding = await fetchBranding();
-        if (branding.app_name) setAppName(branding.app_name);
-      } catch {
-        /* optional */
+      const normalized = normalizeServerUrl(url);
+      const appName = await probeServer(normalized, controller.signal);
+      if (controller.signal.aborted) return;
+      if (serverUrl === normalized && router.canGoBack()) {
+        router.back();
+        return;
       }
-      Alert.alert(t("setup.success"));
+      if (token) useAuthStore.getState().clearSession();
+      useConfigStore.setState({ serverUrl: normalized, appName });
+      if (router.canDismiss()) router.dismissAll();
       router.replace("/login");
     } catch {
-      setServerUrl(null);
-      Alert.alert(t("setup.failure"));
+      if (!controller.signal.aborted) setError(true);
     } finally {
-      setLoading(false);
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
-
   return (
-    <LinearGradient colors={["#0f1419", "#1a2332"]} style={styles.gradient}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.wrap}>
-        <View style={styles.card}>
-          <Text style={styles.title}>{t("setup.title")}</Text>
-          <Text style={styles.subtitle}>{t("setup.subtitle")}</Text>
-          <Text style={styles.label}>{t("setup.url")}</Text>
-          <TextInput
-            style={styles.input}
-            value={url}
-            onChangeText={setUrl}
-            autoCapitalize="none"
-            autoCorrect={false}
-            placeholder={t("setup.url_placeholder")}
-            placeholderTextColor={colors.textMuted}
-          />
-          <Pressable style={styles.button} onPress={connect} disabled={loading}>
-            {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{t("setup.continue")}</Text>}
-          </Pressable>
-        </View>
-      </KeyboardAvoidingView>
-    </LinearGradient>
+    <ConnectForm
+      title={t("setup.title")}
+      subtitle={t(token ? "setup.switchHint" : "setup.subtitle")}
+      error={error ? t("setup.failure") : undefined}
+      loading={loading}
+      submit={t("setup.continue")}
+      onSubmit={connect}
+      showLanguage={!token}
+      secondary={t("common.cancel")}
+      allowCancel
+      onSecondary={serverUrl ? cancel : undefined}
+    >
+      <Text style={styles.label}>{t("setup.url")}</Text>
+      <TextInput
+        accessibilityLabel={t("setup.url")}
+        editable={!loading}
+        value={url}
+        onChangeText={setUrl}
+        onSubmitEditing={connect}
+        style={styles.input}
+        autoCorrect={false}
+        autoCapitalize="none"
+        keyboardType="url"
+        placeholder={t("setup.url_placeholder")}
+        placeholderTextColor={colors.textMuted}
+      />
+    </ConnectForm>
   );
 }
-
-const styles = StyleSheet.create({
-  gradient: { flex: 1 },
-  wrap: { flex: 1, justifyContent: "center", padding: spacing.lg },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  title: { color: colors.text, fontSize: 22, fontWeight: "700" },
-  subtitle: { color: colors.textSecondary, marginTop: 8, marginBottom: 20, lineHeight: 20 },
-  label: { color: colors.textSecondary, fontSize: 13, marginBottom: 8 },
-  input: {
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
-    borderRadius: radius.md,
-    color: colors.text,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 15,
-  },
-  button: {
-    marginTop: 20,
-    backgroundColor: colors.brand,
-    borderRadius: radius.md,
-    paddingVertical: 14,
-    alignItems: "center",
-  },
-  buttonText: { color: "#fff", fontSize: 16, fontWeight: "600" },
-});

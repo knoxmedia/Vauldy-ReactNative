@@ -1,129 +1,119 @@
 import { Image } from "expo-image";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MediaItem } from "@/api/types";
-import { colors, radius, spacing } from "@/constants/theme";
+import { colors, radius, typography } from "@/constants/theme";
+import { useLocale, useT } from "@/i18n";
 import { photoThumbSrc } from "@/lib/mediaUrl";
 import {
-  distributePhotosToColumns,
-  PHOTO_MASONRY_GAP,
-  PHOTO_MASONRY_MIN_COL_PX,
+  layoutPhotos,
+  visiblePhotos,
+  groupPhotos,
   photoMasonryColumnCount,
   photoMasonryColumnWidth,
-  resolvePhotoDim,
   type PhotoDim,
 } from "@/lib/photoMasonry";
+import { useGallery } from "@/store/gallery";
 
-type Props = {
-  items: MediaItem[];
-  onPress: (item: MediaItem) => void;
-  ListHeaderComponent?: ReactNode;
-  ListEmptyComponent?: ReactNode;
-  contentPaddingBottom?: number;
-};
-
-export default function PhotoMasonryList({
-  items,
-  onPress,
-  ListHeaderComponent,
-  ListEmptyComponent,
-  contentPaddingBottom = 140,
-}: Props) {
-  const { width: windowWidth } = useWindowDimensions();
-  const horizontalPadding = spacing.md * 2;
-  const containerWidth = Math.max(0, windowWidth - horizontalPadding);
-  const dimsRef = useRef<Map<number, PhotoDim>>(new Map());
-  const [dimVersion, setDimVersion] = useState(0);
-
-  const bumpDims = useCallback(() => setDimVersion((v) => v + 1), []);
-
-  const setDim = useCallback(
-    (id: number, w: number, h: number) => {
-      if (w <= 0 || h <= 0) return;
-      const prev = dimsRef.current.get(id);
-      if (prev && prev.w === w && prev.h === h) return;
-      dimsRef.current.set(id, { w, h });
-      bumpDims();
-    },
-    [bumpDims],
+export default function PhotoMasonryList({ items }: { items: MediaItem[] }) {
+  const t = useT(),
+    locale = useLocale();
+  const { width, height, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const available = width - 32 - insets.left - insets.right;
+  const cols = width < height && width < 600 ? 2 : photoMasonryColumnCount(available);
+  const w = photoMasonryColumnWidth(available, cols);
+  const router = useRouter();
+  const scroller = useRef<ScrollView>(null);
+  const [band, setBand] = useState(0);
+  const scrollY = useRef(0);
+  const viewport = useRef(height);
+  const [dims, setDims] = useState(new Map<number, PhotoDim>());
+  const groups = useMemo(() => groupPhotos(items), [items]);
+  const ordered = useMemo(() => groups.flatMap(([, list]) => list), [groups]);
+  const layout = useMemo(
+    () => layoutPhotos(groups, cols, w, dims, 22 + Math.ceil(23 * fontScale)),
+    [groups, cols, w, dims, fontScale],
   );
-
+  const screen = Math.max(400, height);
+  const photos = useMemo(() => visiblePhotos(layout.photos, band, screen), [layout, band, screen]);
+  const headings = useMemo(() => visiblePhotos(layout.headings, band, screen), [layout, band, screen]);
   useEffect(() => {
-    let changed = false;
-    for (const item of items) {
-      if (item.width > 0 && item.height > 0) {
-        const prev = dimsRef.current.get(item.id);
-        if (!prev || prev.w !== item.width || prev.h !== item.height) {
-          dimsRef.current.set(item.id, { w: item.width, h: item.height });
-          changed = true;
-        }
-      }
-    }
-    if (changed) bumpDims();
-  }, [items, bumpDims]);
-
-  const cols = photoMasonryColumnCount(containerWidth);
-  const colWidth = containerWidth > 0 ? photoMasonryColumnWidth(containerWidth, cols) : PHOTO_MASONRY_MIN_COL_PX;
-  const dims = dimsRef.current;
-
-  const columns = useMemo(
-    () => distributePhotosToColumns(items, cols, colWidth, dims),
-    [items, cols, colWidth, dimVersion],
+    setBand(Math.floor(scrollY.current / screen));
+  }, [screen]);
+  useEffect(
+    () => () => {
+      if (useGallery.getState().items === ordered)
+        useGallery.setState({ items: [], current: undefined, start: undefined });
+    },
+    [ordered],
   );
-
-  if (items.length === 0) {
-    return (
-      <View style={styles.emptyWrap}>
-        {ListHeaderComponent}
-        {ListEmptyComponent}
-      </View>
-    );
-  }
-
+  const formatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }),
+    [locale],
+  );
+  const [selected, select] = useState<number>();
+  useFocusEffect(
+    useCallback(() => {
+      const { items: source, current, start } = useGallery.getState();
+      if (source !== ordered || !current) return;
+      select(current);
+      const frame = requestAnimationFrame(() => {
+        const target = layout.photos.find((photo) => photo.item.id === current);
+        if (
+          target &&
+          (current !== start ||
+            target.top < scrollY.current ||
+            target.top > scrollY.current + viewport.current)
+        ) {
+          const y = Math.min(Math.max(0, layout.height - viewport.current), Math.max(0, target.top - 40));
+          setBand(Math.floor(y / screen));
+          scroller.current?.scrollTo({ y, animated: false });
+        }
+        useGallery.setState({ items: [], current: undefined, start: undefined });
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [ordered, layout, screen]),
+  );
   return (
     <ScrollView
-      style={styles.scroll}
-      contentContainerStyle={[styles.content, { paddingBottom: contentPaddingBottom }]}
-      showsVerticalScrollIndicator
+      ref={scroller}
+      scrollEventThrottle={64}
+      contentContainerStyle={{ paddingBottom: 20 }}
+      onLayout={(e) => {
+        viewport.current = e.nativeEvent.layout.height;
+      }}
+      onScroll={(e) => {
+        scrollY.current = Math.max(0, e.nativeEvent.contentOffset.y);
+        setBand(Math.floor(scrollY.current / screen));
+      }}
     >
-      {ListHeaderComponent}
-      <View style={styles.columns}>
-        {columns.map((column, colIdx) => (
-          <View key={colIdx} style={[styles.column, { width: colWidth }]}>
-            {column.map((item) => {
-              const { w, h } = resolvePhotoDim(item, dims);
-              const uri = photoThumbSrc(item.id);
-              return (
-                <Pressable
-                  key={item.id}
-                  onPress={() => onPress(item)}
-                  style={({ pressed }) => [styles.cell, pressed && styles.cellPressed]}
-                >
-                  <View style={[styles.imageWrap, { aspectRatio: w / h }]}>
-                    {uri ? (
-                      <Image
-                        source={{ uri }}
-                        style={styles.image}
-                        contentFit="cover"
-                        transition={200}
-                        onLoad={(event) => {
-                          const source = event.source;
-                          if (source.width > 0 && source.height > 0) {
-                            setDim(item.id, source.width, source.height);
-                          }
-                        }}
-                      />
-                    ) : null}
-                  </View>
-                </Pressable>
-              );
-            })}
+      <View style={{ height: layout.height }}>
+        {headings.map(({ month, count, top, height: rowHeight }) => (
+          <View key={month} style={[styles.label, { top, height: rowHeight }]}>
+            <Text style={typography.subtitle}>
+              {month ? formatter.format(new Date(month + "-01T12:00:00")) : t("photo.undated")}
+            </Text>
+            <Text style={typography.caption}>{count.toLocaleString(locale)}</Text>
+          </View>
+        ))}
+        {photos.map(({ item, left, top, height: tileHeight }) => (
+          <View key={item.id} style={{ position: "absolute", left, top, width: w, height: tileHeight }}>
+            <Tile
+              item={item}
+              selected={selected === item.id}
+              open={() => {
+                useGallery.setState({ items: ordered, start: item.id, current: item.id });
+                router.push(`/photo/${item.id}`);
+              }}
+              measure={(size) => {
+                if (!dims.has(item.id) && (!item.width || !item.height) && size.w && size.h)
+                  setDims((old) => (old.has(item.id) ? old : new Map(old).set(item.id, size)));
+              }}
+            />
           </View>
         ))}
       </View>
@@ -131,25 +121,56 @@ export default function PhotoMasonryList({
   );
 }
 
+function Tile({
+  item,
+  open,
+  selected,
+  measure,
+}: {
+  item: MediaItem;
+  open: () => void;
+  selected: boolean;
+  measure: (size: PhotoDim) => void;
+}) {
+  const [failed, fail] = useState(false);
+  const t = useT();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={failed ? t("common.retry") : item.title || t("media.view_photo")}
+      style={[styles.tile, selected && { borderColor: colors.brand, borderWidth: 2 }]}
+      onPress={failed ? () => fail(false) : open}
+    >
+      {failed ? (
+        <Ionicons name="refresh" size={23} color={colors.brand} />
+      ) : (
+        <Image
+          style={StyleSheet.absoluteFill}
+          source={{ uri: photoThumbSrc(item.id) }}
+          contentFit="contain"
+          transition={140}
+          onLoad={({ source }) => measure({ w: source.width, h: source.height })}
+          onError={() => fail(true)}
+        />
+      )}
+    </Pressable>
+  );
+}
 const styles = StyleSheet.create({
-  scroll: { flex: 1 },
-  content: { flexGrow: 1 },
-  emptyWrap: { flex: 1 },
-  columns: {
+  label: {
     flexDirection: "row",
-    alignItems: "flex-start",
-    gap: PHOTO_MASONRY_GAP,
+    alignItems: "center",
+    justifyContent: "space-between",
+    position: "absolute",
+    left: 0,
+    right: 0,
   },
-  column: { gap: PHOTO_MASONRY_GAP },
-  cell: { width: "100%" },
-  cellPressed: { opacity: 0.88 },
-  imageWrap: {
-    width: "100%",
+  tile: {
+    flex: 1,
     borderRadius: radius.md,
     overflow: "hidden",
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.surfaceElevated,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  image: { width: "100%", height: "100%" },
 });

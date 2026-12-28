@@ -22,6 +22,7 @@ export function withAccessToken(url: string): string {
   if (!token) return u;
   const base = useConfigStore.getState().serverUrl || "";
   const full = u.startsWith("http") ? u : `${base}${u.startsWith("/") ? "" : "/"}${u}`;
+  if (full !== base && !full.startsWith(base + "/")) return full;
   const sep = full.includes("?") ? "&" : "?";
   return `${full}${sep}access_token=${encodeURIComponent(token)}`;
 }
@@ -60,7 +61,10 @@ export function albumArtworkSrc(albumId: number): string {
 }
 
 export function musicMediaPosterSrc(
-  r: Pick<import("@/api/types").MediaItem, "id" | "poster_url" | "music_album_id" | "file_type" | "file_path" | "encrypted_asset">,
+  r: Pick<
+    import("@/api/types").MediaItem,
+    "id" | "poster_url" | "music_album_id" | "file_type" | "file_path" | "encrypted_asset"
+  >,
 ): string | null {
   if (r.file_type !== "audio") return mediaPosterSrc(r);
   if (r.music_album_id && r.music_album_id > 0) return albumArtworkSrc(r.music_album_id);
@@ -69,7 +73,10 @@ export function musicMediaPosterSrc(
 }
 
 export function mediaPosterSrc(
-  r: Pick<import("@/api/types").MediaItem, "id" | "poster_url" | "music_album_id" | "encrypted_asset" | "file_path"> & {
+  r: Pick<
+    import("@/api/types").MediaItem,
+    "id" | "poster_url" | "music_album_id" | "encrypted_asset" | "file_path"
+  > & {
     file_type?: string;
   },
 ): string {
@@ -117,7 +124,9 @@ export function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function mediaReleaseYear(m: Pick<import("@/api/types").MediaItem, "year" | "release_date" | "file_path">): string {
+export function mediaReleaseYear(
+  m: Pick<import("@/api/types").MediaItem, "year" | "release_date" | "file_path">,
+): string {
   if (typeof m.year === "number" && m.year > 0) return String(m.year);
   const rd = (m.release_date || "").trim();
   if (rd.length >= 4 && /^\d{4}/.test(rd)) return rd.slice(0, 4);
